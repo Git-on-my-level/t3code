@@ -884,6 +884,8 @@ export interface AcpAdapterFlavor {
   readonly restartRuntimeAfterInterrupt?: boolean;
   /** Prompt failures after which the agent process keeps failing until replaced. */
   readonly restartRuntimeAfterPromptError?: (error: unknown) => boolean;
+  /** A rejected prompt left an earlier prompt waiting for input in the same session. */
+  readonly cancelSessionOnPromptError?: (error: EffectAcpErrors.AcpRequestError) => boolean;
   readonly restartRuntimeOnEveryInterrupt?: boolean;
   readonly terminateRuntimeProcessGroupOnInterrupt?: boolean;
   readonly preserveRuntimeOnSettledInterrupt?: boolean;
@@ -12641,6 +12643,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   const agentAnswered =
                     Result.isSuccess(error) && error.success._tag === "AcpRequestError";
                   if (!interrupted) {
+                    if (agentAnswered && flavor.cancelSessionOnPromptError?.(error.success)) {
+                      // The original prompt outlives the rejected steer. Release it before
+                      // turn.terminal lets the next prompt reuse this session.
+                      yield* runtime.cancel.pipe(
+                        Effect.timeout(ACP_STOP_CONFIRM_TIMEOUT_MS),
+                        Effect.catch(() => requireRuntimeRestart),
+                      );
+                      yield* cancelPendingRuntimeRequests({ stopMcpCalls: false });
+                    }
                     yield* terminalizeOpenForegroundTools(context, "failed", {
                       unstartedOnly: agentAnswered,
                     });

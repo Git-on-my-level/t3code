@@ -407,6 +407,11 @@ export function makeAntigravityAcpAdapterFlavor(
     preserveRuntimeOnSettledInterrupt: true,
     // Recycle agy on explicit Stop so an off-by-one/wedged prompt cannot poison later turns.
     restartRuntimeAfterInterrupt: true,
+    cancelSessionOnPromptError: (error) =>
+      error.method === "session/prompt" &&
+      error.errorMessage.includes(
+        "the running prompt is waiting for a permission or question answer",
+      ),
     // `agy acp` reads a prompt sent mid-turn as a steer; cancel-and-restart killed its subagents.
     steersWithPrompt: antigravitySteersWithPrompt,
     promptSteerBoundary: createAntigravityPromptSteerBoundary,
