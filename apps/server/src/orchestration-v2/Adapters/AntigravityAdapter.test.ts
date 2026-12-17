@@ -1980,6 +1980,57 @@ describe("AntigravityAdapter work after the prompt ends", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect("unblocks the next prompt when a delegated completion races ask_question", () =>
+    Effect.gen(function* () {
+      const noticeSent = yield* Deferred.make<void>();
+      const rejectNotice = yield* Deferred.make<void>();
+      const agy = yield* openAgyHarness({
+        runtime: {
+          onPrompt: Effect.fn("askQuestion.onPrompt")(function* (_payload, _options, ctrl) {
+            if (ctrl.prompts().length === 1) {
+              yield* ctrl.emitSessionUpdate(
+                u.tc("ask", "Run ask_question", "other", "in_progress"),
+              );
+              // agy is waiting, but the form crosses the child notice on the wire.
+              yield* Deferred.await(noticeSent);
+              yield* ctrl.requestElicitation({
+                sessionId: SESSION_ID,
+                mode: "form",
+                message: "Which target?",
+                requestedSchema: {
+                  type: "object",
+                  properties: { q1: { type: "string", title: "Which target?" } },
+                },
+              });
+              return { stopReason: "cancelled" as const };
+            }
+            if (ctrl.cancels() > 0) return END_TURN;
+            yield* Deferred.succeed(noticeSent, undefined);
+            yield* Deferred.await(rejectNotice);
+            return yield* acpRequestError({
+              code: -32603,
+              message: `Can't add this prompt to session ${SESSION_ID}: the running prompt is waiting for a permission or question answer; answer it or send session/cancel, then send this prompt again`,
+            });
+          }),
+        },
+      });
+      const turn = yield* agy.thread.startTurn("Pick a target");
+      yield* agy.harness.awaitEventOf(
+        "turn_item.updated",
+        (e) => e.turnItem.nativeItemRef?.nativeId === "ask",
+      );
+      yield* turn.steer("Delegated task completed.");
+      const request = yield* turn.awaitRequest();
+      assert.equal(request.kind, "user_input");
+      yield* Deferred.succeed(rejectNotice, undefined);
+      assert.equal((yield* turn.awaitTerminal()).status, "failed");
+      assert.equal(agy.controller().cancels(), 1);
+      assert.equal(agy.harness.requests().find((r) => r.id === request.id)?.status, "cancelled");
+      assert.equal((yield* agy.thread.turn("continue")).terminal.status, "completed");
+      assert.equal(agy.spawnCount(), 1);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect("steers a running prompt with the next one and leaves its work running", () =>
     Effect.gen(function* () {
       const agy = yield* openRunningCommand({}, { agentVersion: "1.5.11", holdsFirstPrompt: true });
